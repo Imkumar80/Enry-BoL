@@ -1,7 +1,6 @@
 """
 agent/tools.py — typed business tools.
 """
-from datetime import datetime
 from langchain_core.tools import tool
 import db
 from agent.session import get_session_id
@@ -54,17 +53,22 @@ def create_bill(customer_name: str = "Walk-in Customer") -> str:
     session_id = get_session_id()
     if not session_id:
         raise RuntimeError("No voice session context")
-    db.create_or_reset_cart(session_id, customer_name or "Walk-in Customer")
+    try:
+        db.create_or_reset_cart(session_id, customer_name or "Walk-in Customer")
+    except ValueError as exc:
+        return str(exc)
     return f"Started new bill for customer: {customer_name or 'Walk-in Customer'}."
 
 @tool
 def add_to_bill(product_name: str, quantity: float = 1.0) -> str:
     """Add a product to the current session cart."""
-    quantity = _positive(quantity, "quantity")
     session_id = get_session_id()
     if not session_id:
         raise RuntimeError("No voice session context")
-    cart = db.add_cart_item(session_id, product_name, quantity)
+    try:
+        cart = db.add_cart_item(session_id, product_name, quantity)
+    except ValueError as exc:
+        return str(exc)
     if not cart["items"]:
         return "Cart is empty."
     return (
@@ -78,18 +82,52 @@ def checkout_bill() -> str:
     session_id = get_session_id()
     if not session_id:
         raise RuntimeError("No voice session context")
-    result = db.checkout_cart(session_id)
+    try:
+        result = db.checkout_cart(session_id)
+    except ValueError as exc:
+        return str(exc)
     return f"Checkout complete. Invoice #{result['invoice_id']} created for ₹{result['total']:.2f}."
+
+@tool
+def remove_from_bill(product_name: str) -> str:
+    """Remove a product line from the current session bill."""
+    session_id = get_session_id()
+    if not session_id:
+        raise RuntimeError("No voice session context")
+    try:
+        cart = db.remove_cart_item(session_id, product_name)
+    except ValueError as exc:
+        return str(exc)
+    return f"Removed {product_name} from the bill. Current total is ₹{cart['total']:.2f}."
+
+@tool
+def show_bill() -> str:
+    """Show items and total in the current session bill."""
+    session_id = get_session_id()
+    if not session_id:
+        raise RuntimeError("No voice session context")
+    cart = db.get_cart(session_id)
+    if not cart["items"]:
+        return "The current bill is empty."
+    lines = [f"{item['product_name']}: {item['quantity']:g} {item['unit']} at ₹{item['price']:.2f} = ₹{item['total']:.2f}" for item in cart["items"]]
+    return "Current bill: " + "; ".join(lines) + f". Total: ₹{cart['total']:.2f}."
+
+@tool
+def check_low_stock(threshold: float = 10) -> str:
+    """List products with stock at or below the threshold."""
+    try:
+        items = db.get_low_stock(threshold)
+    except ValueError as exc:
+        return str(exc)
+    if not items:
+        return f"No products are at or below {threshold} in stock."
+    return "Low stock: " + "; ".join(f"{item['name']}: {item['stock']} {item['unit']}" for item in items) + "."
 
 @tool
 def get_daily_summary() -> str:
     """Get today's sales, credits and payments."""
-    with db.get_db_connection() as conn:
-        day = datetime.now().strftime("%Y-%m-%d")
-        sales = conn.execute("SELECT COALESCE(SUM(total_amount),0) total FROM invoices WHERE date(timestamp)=?", (day,)).fetchone()["total"]
-        credits = conn.execute("SELECT COALESCE(SUM(amount),0) total FROM transactions WHERE type='credit' AND date(timestamp)=?", (day,)).fetchone()["total"]
-        payments = conn.execute("SELECT COALESCE(SUM(amount),0) total FROM transactions WHERE type='payment' AND date(timestamp)=?", (day,)).fetchone()["total"]
-        return f"Today's sales: ₹{sales:.2f}. Credits recorded: ₹{credits:.2f}. Payments received: ₹{payments:.2f}."
+    summary = db.get_daily_summary()
+    return f"Today's sales: ₹{summary['sales']:.2f}. Credits recorded: ₹{summary['credits']:.2f}. Payments received: ₹{summary['payments']:.2f}."
 
 @tool
 def add_inventory(product_name: str, quantity: float) -> str:
@@ -119,10 +157,11 @@ def update_inventory(product_name: str, quantity: float) -> str:
         return f"Set {item['name']} stock to {quantity} {item['unit']}(s)."
 
 FINANCIAL_TOOLS = {"record_credit", "record_payment"}
-MUTATING_TOOLS = FINANCIAL_TOOLS | {"create_bill", "add_to_bill", "checkout_bill", "add_inventory", "update_inventory"}
+MUTATING_TOOLS = FINANCIAL_TOOLS | {"create_bill", "add_to_bill", "remove_from_bill", "checkout_bill", "add_inventory", "update_inventory"}
 
 TOOLS_LIST = [
     check_stock, check_customer_credit, record_credit, record_payment,
-    create_bill, add_to_bill, checkout_bill, get_daily_summary,
+    create_bill, add_to_bill, remove_from_bill, show_bill, checkout_bill,
+    check_low_stock, get_daily_summary,
     add_inventory, update_inventory,
 ]

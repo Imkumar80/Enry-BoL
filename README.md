@@ -2,6 +2,8 @@
 
 A real-time, hands-free, multilingual Voice OS that transforms natural Kannada/Hindi/English speech into structured inventory, billing, and khata ledger actions for Indian SMBs (Small and Medium Businesses).
 
+> 🤖 The billing system was built by Codex and Claude, coordinated by [Agent Orchestrator](https://github.com/Imkumar80/agent-orchestrator-). [See how](docs/built-by-agents.md).
+
 ## 📋 Table of Contents
 - [Overview](#overview)
 - [Architecture](#architecture)
@@ -10,6 +12,7 @@ A real-time, hands-free, multilingual Voice OS that transforms natural Kannada/H
 - [Setup & Installation](#setup--installation)
 - [Project Structure](#project-structure)
 - [Voice Command Examples](#voice-command-examples)
+- [Billing API](#billing-api)
 - [Contributing](#contributing)
 
 ---
@@ -188,6 +191,66 @@ HOST=127.0.0.1
 python app.py
 ```
 Open `http://127.0.0.1:8000` in your browser.
+
+---
+
+## 🧾 Billing API
+
+Carts are stored in SQLite and keyed by a `session_id` you choose (for example one per till). A cart does not reserve stock; stock is checked when items are added and again at checkout. Checkout creates an invoice and empties the cart in one transaction.
+
+Errors: when the request is refused (unknown product, bad quantity, not enough stock, empty cart, invalid day), the API returns **HTTP 400** with the reason in `detail`. An unknown invoice returns **404**. An out-of-range `limit` returns **422**.
+
+### Routes
+
+| Method | Route | Body / query | Returns |
+|--------|-------|--------------|---------|
+| `GET` | `/api/cart/{session_id}` | — | Cart |
+| `POST` | `/api/cart/{session_id}` | `{"customer_name": "..."}` (optional, defaults to `Walk-in Customer`) | Cart, emptied |
+| `POST` | `/api/cart/{session_id}/items` | `{"product_name": "...", "quantity": 2}` | Cart |
+| `DELETE` | `/api/cart/{session_id}/items/{product_name}` | — | Cart |
+| `POST` | `/api/cart/{session_id}/checkout` | — | `{"invoice_id", "total"}` |
+| `GET` | `/api/invoices?limit=50` | `limit` from 1 to 500 | Newest first, without items |
+| `GET` | `/api/invoices/{invoice_id}` | — | Invoice with items, or 404 |
+| `GET` | `/api/inventory/low-stock?threshold=10` | `threshold` (optional) | Items at or below the threshold, lowest stock first |
+| `GET` | `/api/summary?day=YYYY-MM-DD` | `day` (optional, local date, defaults to today) | `{"date", "sales", "credits", "payments", "invoice_count"}` |
+
+A cart has this shape:
+
+```json
+{
+  "session_id": "till-1",
+  "customer_name": "Walk-in Customer",
+  "items": [
+    {"product_name": "Biscuit", "quantity": 2.0, "unit": "packet", "price": 10.0, "total": 20.0}
+  ],
+  "total": 20.0
+}
+```
+
+### Example: build a bill and check out
+
+```bash
+# 1. Add two packets of biscuits to the cart for till-1
+curl -X POST http://127.0.0.1:8000/api/cart/till-1/items \
+  -H "Content-Type: application/json" \
+  -d '{"product_name": "Biscuit", "quantity": 2}'
+
+# 2. Set the customer name (optional)
+curl -X POST http://127.0.0.1:8000/api/cart/till-1 \
+  -H "Content-Type: application/json" \
+  -d '{"customer_name": "Ramesh"}'
+
+# 3. Check out; the response is {"invoice_id": ..., "total": ...}
+curl -X POST http://127.0.0.1:8000/api/cart/till-1/checkout
+
+# 4. Look up the invoice
+curl http://127.0.0.1:8000/api/invoices/1
+
+# 5. Today's totals
+curl "http://127.0.0.1:8000/api/summary"
+```
+
+Adding a product that would take the line above the available stock returns `400` with a message such as the stock limit, and leaves the cart unchanged.
 
 ---
 

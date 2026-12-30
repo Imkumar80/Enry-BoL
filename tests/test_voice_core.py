@@ -9,6 +9,12 @@ from voice.vad import VoiceActivityDetector
 from tts.cartesia import CartesiaTTS
 
 
+@pytest.mark.parametrize("raw_json", ["[]", "null", '"hello"', "123"])
+def test_client_message_rejects_non_object_json(raw_json):
+    with pytest.raises(ValueError, match="Client message must be a JSON object"):
+        parse_client_message(raw_json)
+
+
 def test_audio_protocol_validation():
     pcm = base64.b64encode(b"\x00\x00" * 160).decode()
     msg = parse_client_message(

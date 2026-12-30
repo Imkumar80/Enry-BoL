@@ -188,86 +188,115 @@ _PRODUCT_ALIASES: dict[str, list[str]] = {
     "Britannia Biscuit":["biscuit", "britannia"],
 }
 
+# Words that are never a customer or product name when guessed from grammar.
+_STOP_WORDS = {
+    "aaj", "kitna", "kya", "bill", "udhaar", "stock", "checkout", "total",
+    "ek", "do", "teen", "char", "paanch", "panch", "sau", "hazaar", "rupaye",
+    "packet", "kilo", "litre", "kg", "piece", "me", "mein", "jama", "mera",
+    "mujhe", "ye", "wo", "woh", "kar", "karo", "add", "ka", "ko", "ne", "bhai",
+    "ki", "ke", "chini", "doodh", "check", "complete", "daal", "lao",
+}
+
+def _has_word(tl: str, *phrases: str) -> bool:
+    """True if any phrase occurs in tl on word boundaries (no substring false hits)."""
+    return any(re.search(rf"\b{re.escape(p)}\b", tl) for p in phrases if p)
+
+def _guess_product(tl: str, known_words: set[str]) -> str:
+    """Word before an action verb ('xyz add karo' -> 'Xyz'). Only used when the catalogue has no match."""
+    m = re.search(r"\b([a-z]+)\s+(?:add|karo|daal|lao|aaya|aaye|kar)\b", tl)
+    if m and m.group(1) not in _STOP_WORDS and m.group(1) not in known_words:
+        return m.group(1).capitalize()
+    return ""
+
+def _guess_customer(tl: str, known_words: set[str]) -> str:
+    """Word before a Hinglish possessive/dative marker ('mohan ka udhaar' -> 'Mohan')."""
+    m = re.search(r"\b([a-z]+)\s+(?:ka|ko|ne|bhai)\b", tl)
+    if m and m.group(1) not in _STOP_WORDS and m.group(1) not in known_words:
+        return m.group(1).capitalize()
+    return ""
+
 def _parse_with_regex(text: str, system_prompt: str) -> ParsedCommand:
     """Offline keyword + DB-context fallback. Never touches the network."""
     tl = text.lower().strip()
     product = ""; customer = ""; quantity = 0.0; unit = ""; amount = 0.0
 
     # --- Number extraction ---
+    # "kar do" / "daal do" / "likh do" use "do" as a verb, not the number 2.
+    num_text = re.sub(r"\b(?:kar|daal|likh|de)\s+do\b", " ", tl)
     found_number: float | None = None
     for phrase, val in sorted(_HINGLISH_NUMS.items(), key=lambda x: -len(x[0])):
-        if phrase in tl:
+        if _has_word(num_text, phrase):
             found_number = val
             break
     m = re.search(r'(\d+(?:\.\d+)?)', tl)
     if m:
         found_number = float(m.group(1))
 
-    # --- Entity extraction: parse DB list from system_prompt ---
+    # --- Entity extraction from the catalogue (parsed out of the system prompt) ---
     prod_match = re.search(r'Products\s*:\s*(.+)', system_prompt)
     cust_match = re.search(r'Customers\s*:\s*(.+)', system_prompt)
     db_products  = [p.strip() for p in prod_match.group(1).split(",")] if prod_match else []
     db_customers = [c.strip() for c in cust_match.group(1).split(",")] if cust_match else []
+    db_products  = [p for p in db_products if p and p != "none in DB yet"]
+    db_customers = [c for c in db_customers if c and c != "none in DB yet"]
+    known_words = {w for name in db_products + db_customers for w in name.lower().split()}
+    known_words |= {a for aliases in _PRODUCT_ALIASES.values() for a in aliases}
 
     for p in sorted(db_products, key=len, reverse=True):
-        keywords = p.lower().split()
+        keywords = [k for k in p.lower().split() if len(k) > 3]
         aliases = _PRODUCT_ALIASES.get(p, [])
-        if (p.lower() in tl
-                or any(kw in tl and len(kw) > 3 for kw in keywords)
-                or any(a in tl for a in aliases)):
+        if _has_word(tl, p.lower(), *keywords, *aliases):
             product = p; break
 
     for c in sorted(db_customers, key=len, reverse=True):
-        if c.lower() in tl:
+        if _has_word(tl, c.lower()):
             customer = c; break
 
-    # Guess customer from Hinglish grammar
-    if not customer:
-        gm = re.search(r'(\w+)\s+(?:ka|ko|ne|bhai)\b', tl)
-        if gm:
-            cand = gm.group(1)
-            if cand not in {"aaj", "kitna", "kya", "bill", "udhaar", "stock"}:
-                customer = cand.capitalize()
-
-    # Guess product from position before verb
-    if not product:
-        vm = re.search(r'(\w+)\s+(?:add|karo|daal|lao|de do)', tl)
-        if vm:
-            cand = vm.group(1)
-            if cand not in {"packet", "kilo", "litre", "ek", "do", "teen", "me", "mein", "jama"}:
-                product = cand.capitalize()
-
-    # --- Unit extraction ---
-    for u in ["packet", "kg", "kilo", "litre", "piece", "peti", "dozen"]:
-        if u in tl:
-            unit = u; break
-
-    # --- Intent classification (specific → general, verbless last) ---
+    # --- Intent classification (most specific first) ---
+    # Checkout is tested before the "check"/"stock" rule, so "checkout" is never a stock query.
     intent = "unknown"
-    if any(w in tl for w in ["udhaar", "credit", "likh do", "likho"]):
-        intent = "check_credit" if not found_number else "record_credit"
-        amount = found_number or 0.0
-    elif any(w in tl for w in ["diye", "pay", "jama", "paid", "received", "mila"]):
-        intent = "record_payment"; amount = found_number or 0.0
-    elif any(w in tl for w in ["bill banao", "create bill", "new bill", "naya bill"]):
-        intent = "create_bill"
-    elif any(w in tl for w in ["stock", "kitna", "bacha hai", "check"]):
-        intent = "check_stock" if product else ("check_credit" if customer else "unknown")
-    elif any(w in tl for w in ["total", "summary", "aaj ka", "daily"]):
-        intent = "daily_summary"
-    elif any(w in tl for w in ["aaya", "stock mein", "add kiya", "mila hai"]):
-        intent = "add_inventory"; quantity = found_number or 0.0
-    elif any(w in tl for w in ["checkout", "complete karo", "bill done", "settle bill"]):
+    if _has_word(tl, "checkout", "check out", "complete karo", "bill done", "settle bill"):
         intent = "checkout_bill"
-    elif any(w in tl for w in ["add", "karo", "daal do", "daal", "bill mein", "bill me"]):
+    elif found_number is not None and _has_word(tl, "kar do", "update", "set"):
+        intent = "update_quantity"
+        quantity = found_number
+    elif _has_word(tl, "udhaar", "credit", "likh do", "likho"):
+        intent = "check_credit" if found_number is None else "record_credit"
+        amount = found_number or 0.0
+    elif _has_word(tl, "diye", "pay", "payment", "jama", "paid", "received", "mila"):
+        intent = "record_payment"; amount = found_number or 0.0
+    elif _has_word(tl, "bill banao", "create bill", "new bill", "naya bill"):
+        intent = "create_bill"
+    elif _has_word(tl, "aaya", "aaye", "add kiya") or re.search(r"\bstock (?:mein|me)\b", tl):
+        # Before the generic "stock" rule: "stock mein Maggi add karo" is an add, not a stock check.
+        intent = "add_inventory"; quantity = found_number or 0.0
+        product = product or _guess_product(tl, known_words)
+    elif _has_word(tl, "stock", "kitna", "bacha hai", "check"):
+        if product:
+            intent = "check_stock"
+        elif customer:
+            intent = "check_credit"
+    elif _has_word(tl, "total", "summary", "aaj ka", "daily"):
+        intent = "daily_summary"
+    elif _has_word(tl, "add", "karo", "daal do", "daal", "bill mein", "bill me"):
+        product = product or _guess_product(tl, known_words)
         intent = "add_to_bill" if product else "unknown"
         quantity = found_number or 1.0
     elif product:   # verbless: "surf wala do packet"
         intent = "add_to_bill"
         quantity = found_number or 1.0
 
+    # Grammar-based customer guess, only for intents that take a customer.
+    if intent in {"record_credit", "record_payment", "check_credit", "create_bill"} and not customer:
+        customer = _guess_customer(tl, known_words)
+
+    # --- Unit extraction ---
+    for u in ["packet", "kg", "kilo", "litre", "piece", "peti", "dozen"]:
+        if _has_word(tl, u):
+            unit = u; break
+
     expl_map = {
-        "add_to_bill":    f"Adding {quantity} {unit} of {product} to the bill.",
+        "add_to_bill":    f"Adding {quantity:g} {unit} of {product} to the bill.",
         "checkout_bill":  "Checking out the current bill.",
         "record_credit":  f"Recording ₹{amount:.0f} udhaar for {customer}.",
         "record_payment": f"Recording ₹{amount:.0f} payment from {customer}.",
@@ -275,7 +304,8 @@ def _parse_with_regex(text: str, system_prompt: str) -> ParsedCommand:
         "check_stock":    f"Checking stock for {product}.",
         "check_credit":   f"Checking udhaar balance for {customer}.",
         "daily_summary":  "Fetching today's sales summary.",
-        "add_inventory":  f"Adding {quantity} {unit} of {product} to inventory.",
+        "add_inventory":  f"Adding {quantity:g} {unit} of {product} to inventory.",
+        "update_quantity": f"Setting {product} stock to {quantity:g} {unit}.",
         "unknown":        "Samajh nahi aaya. Zara phir se bolein?",
     }
 

@@ -139,6 +139,9 @@ def parse_client_message(raw_json: str) -> dict:
     except json.JSONDecodeError as exc:
         raise ValueError("Invalid JSON") from exc
 
+    if not isinstance(data, dict):
+        raise ValueError("Client message must be a JSON object")
+
     msg_type = data.get("type")
     if msg_type not in {e.value for e in ClientMessageType}:
         raise ValueError(f"Unknown client message type: {msg_type}")

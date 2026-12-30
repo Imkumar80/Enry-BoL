@@ -63,8 +63,11 @@ YOUR CAPABILITIES (use the corresponding tools):
 - record_credit: Record udhaar (credit) for a customer
 - record_payment: Record payment received from a customer
 - add_to_bill: Add items to the active cart/bill
+- remove_from_bill: Remove a product line from the active bill
+- show_bill: Show the active bill items and total
 - create_bill: Start/reset a new bill for a customer
 - checkout_bill: Checkout the current bill; always ask for confirmation first
+- check_low_stock: Find products at or below a stock threshold
 - get_daily_summary: Get today's sales summary
 - add_inventory: Add stock to inventory
 - update_inventory: Set exact stock level

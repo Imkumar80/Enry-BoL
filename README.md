@@ -2,6 +2,8 @@
 
 A real-time, hands-free, multilingual Voice OS that transforms natural Kannada/Hindi/English speech into structured inventory, billing, and khata ledger actions for Indian SMBs (Small and Medium Businesses).
 
+> 🤖 The billing system was built by Codex and Claude, coordinated by [Agent Orchestrator](https://github.com/Imkumar80/agent-orchestrator-). [See how](docs/built-by-agents.md).
+
 ## 📋 Table of Contents
 - [Overview](#overview)
 - [Architecture](#architecture)

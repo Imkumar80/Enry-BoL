@@ -173,23 +173,14 @@ def get_inventory_item_by_name(name, conn=None):
 
 def update_stock(product_name, qty_change, conn=None):
     """Increments or decrements inventory stock."""
-    # If connection passed, use it, else manage own connection
-    if conn:
-        item = get_inventory_item_by_name(product_name, conn)
+    def _update(connection):
+        item = get_inventory_item_by_name(product_name, connection)
         if not item:
             return False
         new_stock = item["stock"] + qty_change
-        conn.execute("UPDATE inventory SET stock = ? WHERE id = ?", (new_stock, item["id"]))
+        connection.execute("UPDATE inventory SET stock = ? WHERE id = ?", (new_stock, item["id"]))
         return True
-
-    with closing(get_db_connection()) as c:
-        item = get_inventory_item_by_name(product_name, c)
-        if not item:
-            return False
-        with c:
-            new_stock = item["stock"] + qty_change
-            c.execute("UPDATE inventory SET stock = ? WHERE id = ?", (new_stock, item["id"]))
-        return True
+    return _with_connection(conn, _update, commit=True, begin_immediate=True)
 
 def record_khata_transaction(customer_name, action_type, amount, description="", conn=None):
     """Records a credit (udhaar) or payment transaction and updates customer balance."""
@@ -219,12 +210,7 @@ def record_khata_transaction(customer_name, action_type, amount, description="",
         """, (customer_id, action_type, amount, description))
         return new_balance
 
-    if conn:
-        return _execute(conn)
-    else:
-        with closing(get_db_connection()) as c:
-            with c:
-                return _execute(c)
+    return _with_connection(conn, _execute, commit=True, begin_immediate=True)
 
 def create_invoice(customer_name, items_list, conn=None):
     """
@@ -296,12 +282,7 @@ def create_invoice(customer_name, items_list, conn=None):
 
         return invoice_id
 
-    if conn:
-        return _execute(conn)
-    else:
-        with closing(get_db_connection()) as c:
-            with c:
-                return _execute(c)
+    return _with_connection(conn, _execute, commit=True, begin_immediate=True)
 
 def get_all_transactions(conn=None):
     query = """
@@ -316,12 +297,16 @@ def get_all_transactions(conn=None):
         return [dict(row) for row in c.execute(query).fetchall()]
 
 
-def _with_connection(conn, operation, *, commit=True):
+def _with_connection(conn, operation, *, commit=True, begin_immediate=False):
     """Run an operation with a caller-owned or short-lived connection."""
     if conn is not None:
+        if begin_immediate and not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         return operation(conn)
     with closing(get_db_connection()) as owned:
         try:
+            if begin_immediate and not owned.in_transaction:
+                owned.execute("BEGIN IMMEDIATE")
             result = operation(owned)
             if commit:
                 owned.commit()
@@ -393,7 +378,7 @@ def add_cart_item(session_id, product_name, quantity, conn=None):
             connection.execute("INSERT INTO cart_items (session_id, product_name, quantity) VALUES (?, ?, ?)",
                                (sid, item["name"], qty))
         return get_cart(sid, connection)
-    return _with_connection(conn, _add, commit=True)
+    return _with_connection(conn, _add, commit=True, begin_immediate=True)
 
 
 def remove_cart_item(session_id, product_name, conn=None):
@@ -421,7 +406,7 @@ def checkout_cart(session_id, conn=None):
             raise ValueError("Cart is empty.")
         connection.execute("DELETE FROM cart_items WHERE session_id = ?", (sid,))
         return {"invoice_id": invoice_id, "total": cart["total"]}
-    return _with_connection(conn, _checkout, commit=True)
+    return _with_connection(conn, _checkout, commit=True, begin_immediate=True)
 
 
 def get_invoice(invoice_id, conn=None):

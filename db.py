@@ -1,5 +1,6 @@
 import sqlite3
 import os
+import math
 from contextlib import closing
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "enry.db")
@@ -215,16 +216,32 @@ def create_invoice(customer_name, items_list, conn=None):
         cursor = connection.cursor()
         total_amount = 0.0
         valid_items = []
+        quantities_by_item = {}
 
         for item in items_list:
-            db_item = get_inventory_item_by_name(item["product_name"], connection)
+            product_name = item["product_name"]
+            db_item = get_inventory_item_by_name(product_name, connection)
             if not db_item:
-                continue
+                raise ValueError(f"Product '{product_name}' not found.")
             
             qty = item["quantity"]
+            try:
+                valid_quantity = math.isfinite(qty) and qty > 0
+            except (TypeError, ValueError, OverflowError):
+                valid_quantity = False
+            if not valid_quantity:
+                raise ValueError(f"Quantity for product '{product_name}' must be a finite number greater than 0.")
+
             price = db_item["price"]
             item_total = price * qty
             total_amount += item_total
+
+            accumulated = quantities_by_item.setdefault(db_item["id"], {
+                "name": db_item["name"],
+                "requested": 0,
+                "available": db_item["stock"],
+            })
+            accumulated["requested"] += qty
             
             valid_items.append({
                 "name": db_item["name"],
@@ -234,6 +251,13 @@ def create_invoice(customer_name, items_list, conn=None):
                 "id": db_item["id"],
                 "current_stock": db_item["stock"]
             })
+
+        for accumulated in quantities_by_item.values():
+            if accumulated["requested"] > accumulated["available"]:
+                raise ValueError(
+                    f"Insufficient stock for product '{accumulated['name']}': "
+                    f"requested {accumulated['requested']}, available {accumulated['available']}."
+                )
 
         if not valid_items:
             return None
@@ -247,8 +271,9 @@ def create_invoice(customer_name, items_list, conn=None):
             VALUES (?, ?, ?, ?, ?)
             """, (invoice_id, item["name"], item["qty"], item["price"], item["total"]))
             
-            new_stock = max(0.0, item["current_stock"] - item["qty"])
-            cursor.execute("UPDATE inventory SET stock = ? WHERE id = ?", (new_stock, item["id"]))
+        for item_id, accumulated in quantities_by_item.items():
+            new_stock = accumulated["available"] - accumulated["requested"]
+            cursor.execute("UPDATE inventory SET stock = ? WHERE id = ?", (new_stock, item_id))
 
         return invoice_id
 

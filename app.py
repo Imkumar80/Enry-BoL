@@ -125,7 +125,10 @@ def checkout(req: CheckoutRequest, conn=Depends(db.get_db)):
         raise HTTPException(status_code=400, detail="Cannot checkout an empty cart.")
 
     formatted_items = [{"product_name": item.product_name, "quantity": item.quantity} for item in req.items]
-    invoice_id = db.create_invoice(req.customer_name or "Walk-in Customer", formatted_items, conn)
+    try:
+        invoice_id = db.create_invoice(req.customer_name or "Walk-in Customer", formatted_items, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     if not invoice_id:
         raise HTTPException(status_code=400, detail="Failed to create invoice. Verify items are in stock.")

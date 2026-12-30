@@ -8,7 +8,7 @@ Single FastAPI application serving:
   - Legacy /api/parse-command and /api/tts for compatibility
 """
 
-from fastapi import FastAPI, HTTPException, Body, Response, UploadFile, File, Depends
+from fastapi import FastAPI, HTTPException, Body, Query, Response, UploadFile, File, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 import os
@@ -20,7 +20,6 @@ from dotenv import load_dotenv
 load_dotenv()
 from pydantic import BaseModel
 from typing import List, Optional
-from datetime import datetime
 
 import db
 
@@ -80,6 +79,13 @@ class InventoryRequest(BaseModel):
     stock: float
     unit: str
 
+class CartResetRequest(BaseModel):
+    customer_name: str = "Walk-in Customer"
+
+class CartItemRequest(BaseModel):
+    product_name: str
+    quantity: float
+
 
 # --- REST API Routes (preserved for dashboard) ---
 
@@ -134,6 +140,65 @@ def checkout(req: CheckoutRequest, conn=Depends(db.get_db)):
         raise HTTPException(status_code=400, detail="Failed to create invoice. Verify items are in stock.")
 
     return {"status": "success", "invoice_id": invoice_id, "message": "Checkout completed successfully."}
+
+
+# --- Billing API: session carts, invoices, stock and daily summary ---
+
+@app.get("/api/cart/{session_id}")
+def get_cart(session_id: str, conn=Depends(db.get_db)):
+    return db.get_cart(session_id, conn)
+
+@app.post("/api/cart/{session_id}")
+def reset_cart(session_id: str, req: Optional[CartResetRequest] = None, conn=Depends(db.get_db)):
+    customer_name = req.customer_name if req else "Walk-in Customer"
+    try:
+        return db.create_or_reset_cart(session_id, customer_name, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/cart/{session_id}/items")
+def add_cart_item(session_id: str, req: CartItemRequest, conn=Depends(db.get_db)):
+    try:
+        return db.add_cart_item(session_id, req.product_name, req.quantity, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.delete("/api/cart/{session_id}/items/{product_name}")
+def remove_cart_item(session_id: str, product_name: str, conn=Depends(db.get_db)):
+    try:
+        return db.remove_cart_item(session_id, product_name, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/cart/{session_id}/checkout")
+def checkout_cart(session_id: str, conn=Depends(db.get_db)):
+    try:
+        result = db.checkout_cart(session_id, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"invoice_id": result["invoice_id"], "total": result["total"]}
+
+@app.get("/api/invoices")
+def list_invoices(limit: int = Query(50, ge=1, le=500), conn=Depends(db.get_db)):
+    return db.list_invoices(limit, conn)
+
+@app.get("/api/invoices/{invoice_id}")
+def get_invoice(invoice_id: int, conn=Depends(db.get_db)):
+    invoice = db.get_invoice(invoice_id, conn)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail=f"Invoice {invoice_id} not found.")
+    return invoice
+
+@app.get("/api/inventory/low-stock")
+def get_low_stock(threshold: float = 10, conn=Depends(db.get_db)):
+    return db.get_low_stock(threshold, conn)
+
+@app.get("/api/summary")
+def get_summary(day: Optional[str] = None, conn=Depends(db.get_db)):
+    try:
+        return db.get_daily_summary(day, conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # --- Legacy /api/parse-command (preserved for dashboard typed commands when WS not connected) ---
@@ -225,13 +290,10 @@ def parse_and_execute_command(req: CommandRequest, conn=Depends(db.get_db)):
                     action_result["success"] = True
 
         elif intent == "daily_summary":
-            today_date = datetime.now().strftime('%Y-%m-%d')
-            sales = conn.execute("SELECT SUM(total_amount) as total FROM invoices WHERE date(timestamp) = ?", (today_date,)).fetchone()
-            credits = conn.execute("SELECT SUM(amount) as total FROM transactions WHERE type = 'credit' AND date(timestamp) = ?", (today_date,)).fetchone()
-            payments = conn.execute("SELECT SUM(amount) as total FROM transactions WHERE type = 'payment' AND date(timestamp) = ?", (today_date,)).fetchone()
-            s_val = sales["total"] or 0.0
-            c_val = credits["total"] or 0.0
-            p_val = payments["total"] or 0.0
+            summary = db.get_daily_summary(conn=conn)
+            s_val = summary["sales"]
+            c_val = summary["credits"]
+            p_val = summary["payments"]
             action_result["action_taken"] = f"Today's sales: ₹{s_val:.2f}. Credits: ₹{c_val:.2f}. Payments: ₹{p_val:.2f}."
             action_result["success"] = True
 
